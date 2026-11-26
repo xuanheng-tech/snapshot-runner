@@ -38,6 +38,7 @@ checkout_growth_inodes = 100000
 
 [review]
 stale_warning_days = 7
+verify_candidate_snapshot = true
 
 [authority]
 require_adoption = true
