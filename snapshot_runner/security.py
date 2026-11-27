@@ -9,6 +9,7 @@ import math
 import os
 import re
 import stat
+import weakref
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
@@ -229,7 +230,7 @@ RASTER_IMAGE_EVIDENCE_RE = re.compile(
 REPOSITORY_NAME_RE = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,127}")
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class SanitizerRules:
     """One release's sanitization rule data, kept so an era stays re-readable.
 
@@ -779,13 +780,192 @@ def canonical_owned_directory(path: Path, description: str, error: str) -> Path:
         raise RunnerError(REPOSITORY_VALIDATION_FAILED, error) from exc
 
 
+_KNOWN_PEM_BOUNDARY_PATTERNS: frozenset[str] = frozenset(
+    {
+        (
+            r"-{5}(?P<kind>BEGIN|END)[ \t]+"
+            r"(?P<label>PRIVATE[ \t]+KEY|ENCRYPTED[ \t]+PRIVATE[ \t]+KEY|"
+            r"RSA[ \t]+PRIVATE[ \t]+KEY|DSA[ \t]+PRIVATE[ \t]+KEY|"
+            r"EC[ \t]+PRIVATE[ \t]+KEY|OPENSSH[ \t]+PRIVATE[ \t]+KEY)[ \t]*-{5}"
+        ),
+    }
+)
+_KNOWN_AUTH_HEADER_PATTERNS: frozenset[str] = frozenset(
+    {
+        r"(?i)(?P<prefix>\b(?:proxy-)?authorization\s*[:=]\s*)(?P<value>[^\r\n]*)",
+        (
+            r"(?i)(?P<prefix>\b(?:proxy-)?authorization(?:\\?[\"'])?\s*[:=]\s*(?P<openq>\\\"|\\'|[\"'])?)"
+            r"(?P<value>"
+            r"(?(openq)"
+            r"(?:\[REDACTED(?:_[A-Z0-9_]+)?\]|(?:Bearer|Basic|Digest|Token|Api-?Key|OAuth|Negotiate|HOBA|Mutual|Bot|SSWS|AWS4-HMAC-SHA256)[ \t]+(?:[^\r\n\"'\\]|\\(?![\"']))+|(?!(?:true|false|null|none|undefined|required|optional|readonly|string|str|int|bool|float|bytes|any|object|dict|list)\b)[A-Za-z0-9._~+/=-]{6,})"
+            r"|"
+            r"(?:\[REDACTED(?:_[A-Z0-9_]+)?\]|(?:Bearer|Basic|Digest|Token|Api-?Key|OAuth|Negotiate|HOBA|Mutual|Bot|SSWS|AWS4-HMAC-SHA256)[ \t]+(?:[^\r\n\"'\\]|\\(?![\"']))+|(?!(?:true|false|null|undefined)\b)(?:(?=.*[0-9+/=-])[A-Za-z0-9._~+/=-]{8,}|[A-Za-z0-9+/=-]{16,})(?=$|[\r\n\s,;}\])\"'\\]))"
+            r"))"
+            r"(?(openq)(?=(?P=openq)))"
+        ),
+    }
+)
+_KNOWN_BEARER_PATTERNS: frozenset[str] = frozenset({r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"})
+_KNOWN_FILE_URI_PATTERNS: frozenset[str] = frozenset(
+    {r"(?i)\bfile://(?:localhost)?/(?:[^\s\x00\"'<>\\]|\\(?![\"']))+"}
+)
+_KNOWN_TOKEN_LITERAL_GUARDS: dict[str, tuple[str, ...]] = {
+    r"\bsk-(?:proj-)?[A-Za-z0-9_-]{16,}\b": ("sk-",),
+    r"\bgh[pousr]_[A-Za-z0-9]{20,}\b": ("ghp_", "gho_", "ghu_", "ghs_", "ghr_"),
+    r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})\b": (
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+    ),
+    r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b": ("AKIA", "ASIA"),
+    r"\bAIza[A-Za-z0-9_-]{20,}\b": ("AIza",),
+    r"\b(?:xox[baprs]-[A-Za-z0-9-]{10,}|xapp-[0-9]+-[A-Za-z0-9-]{10,})\b": ("xox", "xapp-"),
+    r"\b(?:sk_live|sk_test|rk_live|rk_test|whsec)_[A-Za-z0-9]{16,}\b": (
+        "sk_live_",
+        "sk_test_",
+        "rk_live_",
+        "rk_test_",
+        "whsec_",
+    ),
+    r"\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{8,}\b": ("eyJ",),
+    (
+        r"\b(?:glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|"
+        r"ya29\.[A-Za-z0-9_-]{16,}(?:\.[A-Za-z0-9_-]+)*|do[por]_v1_[a-f0-9]{32,}|"
+        r"hf_[A-Za-z0-9]{20,}|hvs\.[A-Za-z0-9_-]{20,}|"
+        r"SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|dapi[a-f0-9]{24,}|"
+        r"LTAI[A-Za-z0-9]{12,})\b"
+    ): (
+        "glpat-",
+        "npm_",
+        "pypi-",
+        "ya29.",
+        "dop_v1_",
+        "doo_v1_",
+        "dor_v1_",
+        "hf_",
+        "hvs.",
+        "SG.",
+        "dapi",
+        "LTAI",
+    ),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class _FastRules:
+    auth_marker: str
+    bearer_replacement: str
+    file_uri_marker: str
+    pem_literal_guard: str | None
+    auth_ascii_guard: str | None
+    bearer_ascii_guard: str | None
+    file_uri_guard: str | None
+    pattern_entries: tuple[tuple[str, re.Pattern[str], str, tuple[str, ...] | None], ...]
+
+
+_FAST_RULES_CACHE: dict[int, tuple[weakref.ref[SanitizerRules], _FastRules]] = {}
+
+
+def _fast_rules(rules: SanitizerRules) -> _FastRules:
+    key = id(rules)
+    cached = _FAST_RULES_CACHE.get(key)
+    if cached is not None and cached[0]() is rules:
+        return cached[1]
+    auth_marker = rules.redaction_marker.format(category="AUTH")
+    bearer_replacement = "Bearer " + rules.redaction_marker.format(category="BEARER")
+    file_uri_marker = rules.redaction_marker.format(category="FILE_URI")
+    pem_literal_guard = (
+        "-----"
+        if (
+            rules.pem_boundary_re.pattern in _KNOWN_PEM_BOUNDARY_PATTERNS
+            and not (rules.pem_boundary_re.flags & re.VERBOSE)
+        )
+        else None
+    )
+    auth_ascii_guard = (
+        "authorization"
+        if (
+            rules.auth_header_re.pattern in _KNOWN_AUTH_HEADER_PATTERNS
+            and not (rules.auth_header_re.flags & re.VERBOSE)
+        )
+        else None
+    )
+    bearer_ascii_guard = (
+        "bearer"
+        if (
+            rules.bearer_re.pattern in _KNOWN_BEARER_PATTERNS
+            and not (rules.bearer_re.flags & re.VERBOSE)
+        )
+        else None
+    )
+    file_uri_guard = (
+        "://"
+        if (
+            rules.file_uri_re.pattern in _KNOWN_FILE_URI_PATTERNS
+            and not (rules.file_uri_re.flags & re.VERBOSE)
+        )
+        else None
+    )
+    pattern_entries = tuple(
+        (
+            category,
+            pattern,
+            rules.redaction_marker.format(category=category),
+            (
+                _KNOWN_TOKEN_LITERAL_GUARDS.get(pattern.pattern)
+                if not (pattern.flags & (re.IGNORECASE | re.VERBOSE))
+                else None
+            ),
+        )
+        for category, pattern in rules.token_patterns
+    )
+    fast = _FastRules(
+        auth_marker=auth_marker,
+        bearer_replacement=bearer_replacement,
+        file_uri_marker=file_uri_marker,
+        pem_literal_guard=pem_literal_guard,
+        auth_ascii_guard=auth_ascii_guard,
+        bearer_ascii_guard=bearer_ascii_guard,
+        file_uri_guard=file_uri_guard,
+        pattern_entries=pattern_entries,
+    )
+
+    def _evict(dead_ref: weakref.ref[SanitizerRules], cache_key: int = key) -> None:
+        current = _FAST_RULES_CACHE.get(cache_key)
+        if current is not None and current[0] is dead_ref:
+            _FAST_RULES_CACHE.pop(cache_key, None)
+
+    _FAST_RULES_CACHE[key] = (weakref.ref(rules, _evict), fast)
+    return fast
+
+
+def _fast_basename_from_raw(raw_path: str) -> str:
+    """Match ``PurePosixPath(raw_path).name`` without allocating a path object on the hot path."""
+    stripped = raw_path.rstrip("/")
+    if not stripped:
+        return ""
+    idx = stripped.rfind("/")
+    tail = stripped[idx + 1 :] if idx >= 0 else stripped
+    if tail == ".":
+        return PurePosixPath(stripped).name
+    return tail
+
+
 def _normalize_pem_label(raw: str) -> str:
     return " ".join(raw.upper().split())
 
 
-def _contains_complete_private_key_block(text: str) -> bool:
+def _contains_complete_private_key_block(text: str, rules: SanitizerRules | None = None) -> bool:
+    if rules is None:
+        rules = active_rules()
+    fast = _fast_rules(rules)
+    if fast.pem_literal_guard is not None and fast.pem_literal_guard not in text:
+        return False
     open_boundaries: dict[str, int] = {}
-    for boundary in active_rules().pem_boundary_re.finditer(text):
+    for boundary in rules.pem_boundary_re.finditer(text):
         label = _normalize_pem_label(boundary.group("label"))
         if boundary.group("kind").upper() == "BEGIN":
             open_boundaries[label] = boundary.end()
@@ -811,8 +991,12 @@ def _has_unclosed_secret_boundary(text: str) -> bool:
     remembered by label, because a second block opened under the same label is as unclosed as the
     first.
     """
+    rules = active_rules()
+    fast = _fast_rules(rules)
+    if fast.pem_literal_guard is not None and fast.pem_literal_guard not in text:
+        return False
     open_counts: dict[str, int] = {}
-    for boundary in active_rules().pem_boundary_re.finditer(text):
+    for boundary in rules.pem_boundary_re.finditer(text):
         label = _normalize_pem_label(boundary.group("label"))
         if boundary.group("kind").upper() == "BEGIN":
             open_counts[label] = open_counts.get(label, 0) + 1
@@ -909,45 +1093,106 @@ def _normalize_leading_bom(text: str) -> str:
     return normalized
 
 
-def _is_redacted_value(raw: str) -> bool:
+def _is_redacted_value(raw: str, rules: SanitizerRules | None = None) -> bool:
+    if rules is None:
+        rules = active_rules()
     value = raw.strip().strip("\"'")
-    return active_rules().redacted_value_re.fullmatch(value) is not None
+    return rules.redacted_value_re.fullmatch(value) is not None
 
 
-def _assert_no_residual_credentials(text: str) -> None:
-    rules = active_rules()
-    for match in rules.auth_header_re.finditer(text):
-        if not _is_redacted_value(match.group("value")):
-            raise SecurityError("text contains a residual authorization credential")
-    if rules.bearer_re.search(text):
+def _assert_no_residual_credentials(text: str, rules: SanitizerRules | None = None) -> None:
+    if rules is None:
+        rules = active_rules()
+    fast = _fast_rules(rules)
+    lowered = (
+        text.lower()
+        if (
+            (fast.auth_ascii_guard is not None or fast.bearer_ascii_guard is not None)
+            and text.isascii()
+        )
+        else None
+    )
+    if fast.auth_ascii_guard is None or lowered is None or fast.auth_ascii_guard in lowered:
+        for match in rules.auth_header_re.finditer(text):
+            if not _is_redacted_value(match.group("value"), rules):
+                raise SecurityError("text contains a residual authorization credential")
+    if (
+        fast.bearer_ascii_guard is None or lowered is None or fast.bearer_ascii_guard in lowered
+    ) and rules.bearer_re.search(text):
         raise SecurityError("text contains a residual bearer credential")
-    for _category, pattern in rules.token_patterns:
+    for _category, pattern, _marker, guards in fast.pattern_entries:
+        if guards is not None:
+            for literal in guards:
+                if literal in text:
+                    break
+            else:
+                continue
         if pattern.search(text):
             raise SecurityError("text contains a residual credential pattern")
 
 
-def _redact_credentials(text: str, counts: Counter[str]) -> str:
-    _reject_complete_private_key_block(text)
-    rules = active_rules()
+def _redact_credentials(
+    text: str, counts: Counter[str], rules: SanitizerRules | None = None
+) -> str:
+    if rules is None:
+        rules = active_rules()
+    if _contains_complete_private_key_block(text, rules):
+        raise SecurityError("PEM credential boundary cannot be proven")
+    fast = _fast_rules(rules)
     redacted = text
-
-    def authorization(match: re.Match[str]) -> str:
-        if _is_redacted_value(match.group("value")):
-            return match.group(0)
-        counts["AUTH"] += 1
-        return match.group("prefix") + rules.redaction_marker.format(category="AUTH")
-
-    redacted = rules.auth_header_re.sub(authorization, redacted)
-    redacted, replacements = rules.bearer_re.subn(
-        "Bearer " + rules.redaction_marker.format(category="BEARER"), redacted
-    )
-    counts["BEARER"] += replacements
-    for category, pattern in rules.token_patterns:
-        redacted, replacements = pattern.subn(
-            rules.redaction_marker.format(category=category), redacted
+    changed = False
+    lowered = (
+        redacted.lower()
+        if (
+            (fast.auth_ascii_guard is not None or fast.bearer_ascii_guard is not None)
+            and redacted.isascii()
         )
-        counts[category] += replacements
-    _assert_no_residual_credentials(redacted)
+        else None
+    )
+
+    if fast.auth_ascii_guard is None or lowered is None or fast.auth_ascii_guard in lowered:
+        auth_hit = False
+        redacted_value_re = rules.redacted_value_re
+        auth_marker = fast.auth_marker
+
+        def authorization(match: re.Match[str]) -> str:
+            nonlocal auth_hit
+            value = match.group("value").strip().strip("\"'")
+            if redacted_value_re.fullmatch(value) is not None:
+                return match.group(0)
+            auth_hit = True
+            counts["AUTH"] += 1
+            return match.group("prefix") + auth_marker
+
+        redacted = rules.auth_header_re.sub(authorization, redacted)
+        if auth_hit:
+            changed = True
+            lowered = (
+                redacted.lower()
+                if (fast.bearer_ascii_guard is not None and redacted.isascii())
+                else None
+            )
+
+    if fast.bearer_ascii_guard is None or lowered is None or fast.bearer_ascii_guard in lowered:
+        redacted, replacements = rules.bearer_re.subn(fast.bearer_replacement, redacted)
+        if replacements:
+            counts["BEARER"] += replacements
+            changed = True
+
+    for category, pattern, marker, guards in fast.pattern_entries:
+        if guards is not None:
+            for literal in guards:
+                if literal in redacted:
+                    break
+            else:
+                continue
+        redacted, replacements = pattern.subn(marker, redacted)
+        if replacements:
+            counts[category] += replacements
+            changed = True
+
+    if changed:
+        _assert_no_residual_credentials(redacted, rules)
     return redacted
 
 
@@ -976,11 +1221,20 @@ def _is_sensitive_path_component(component: str) -> bool:
     )
 
 
-def _safe_basename(raw_path: str) -> str:
-    rules = active_rules()
-    basename = PurePosixPath(raw_path.rstrip("/")).name
+def _safe_basename(raw_path: str, rules: SanitizerRules | None = None) -> str:
+    if rules is None:
+        rules = active_rules()
+    basename = _fast_basename_from_raw(raw_path)
     safe = rules.basename_re.sub(rules.basename_substitution, basename)[: rules.basename_limit]
-    if not safe or _is_sensitive_path_component(safe):
+    if not safe:
+        return rules.basename_fallback
+    lowered = safe.lower()
+    if (
+        lowered in rules.sensitive_exact_file_names
+        or lowered.startswith(rules.sensitive_file_prefixes)
+        or _component_suffix(lowered) in rules.sensitive_file_suffixes
+        or rules.sensitive_yaml_name_re.fullmatch(lowered) is not None
+    ):
         return rules.basename_fallback
     return safe
 
@@ -991,12 +1245,16 @@ def _redact_absolute_paths(
     *,
     repository_root: Path | None,
     explicit_paths: tuple[Path, ...],
+    rules: SanitizerRules | None = None,
 ) -> str:
-    rules = active_rules()
-    redacted, file_uri_count = rules.file_uri_re.subn(
-        rules.redaction_marker.format(category="FILE_URI"), text
-    )
-    counts["FILE_URI"] += file_uri_count
+    if rules is None:
+        rules = active_rules()
+    fast = _fast_rules(rules)
+    redacted = text
+    if fast.file_uri_guard is None or fast.file_uri_guard in redacted:
+        redacted, file_uri_count = rules.file_uri_re.subn(fast.file_uri_marker, redacted)
+        if file_uri_count:
+            counts["FILE_URI"] += file_uri_count
     # A tuple is (original, replacement, is_security_replacement): removing the
     # repository's own root prefix is deterministic relativization of in-repo
     # paths, not a security disclosure event, and must not inflate the count.
@@ -1010,8 +1268,9 @@ def _redact_absolute_paths(
     for path in explicit_paths:
         raw_path = os.fspath(path)
         if raw_path.rstrip(os.sep):
-            replacements.append((raw_path, _safe_basename(raw_path), True))
-    replacements.sort(key=lambda item: len(item[0]), reverse=True)
+            replacements.append((raw_path, _safe_basename(raw_path, rules), True))
+    if len(replacements) > 1:
+        replacements.sort(key=lambda item: len(item[0]), reverse=True)
     for original, replacement, is_security_replacement in replacements:
         if not original or original not in redacted:
             continue
@@ -1021,49 +1280,78 @@ def _redact_absolute_paths(
         if is_security_replacement and occurrences:
             counts["ABSOLUTE_PATH"] += occurrences
 
+    if "/" not in redacted:
+        return redacted
+
+    digest_len = rules.absolute_path_digest_length
+    abs_marker = rules.absolute_path_marker
+    basename_cache: dict[str, str] = {}
+
     def generic_path(match: re.Match[str]) -> str:
         raw = match.group(0)
         if raw in {"/", "//"}:
             return raw
-        digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[
-            : rules.absolute_path_digest_length
-        ]
+        digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:digest_len]
         counts["ABSOLUTE_PATH"] += 1
-        return rules.absolute_path_marker.format(basename=_safe_basename(raw), digest=digest)
+        basename = basename_cache.get(raw)
+        if basename is None:
+            basename = _safe_basename(raw, rules)
+            if len(basename_cache) < 4096:
+                basename_cache[raw] = basename
+        return abs_marker.format(basename=basename, digest=digest)
 
-    if "/" not in redacted:
-        return redacted
-    return active_rules().absolute_path_re.sub(generic_path, redacted)
+    return rules.absolute_path_re.sub(generic_path, redacted)
 
 
 def is_yaml_content_path(relative_path: str) -> bool:
     """Return whether a repository path has an unsupported YAML suffix."""
-    return isinstance(relative_path, str) and (
-        PurePosixPath(relative_path).suffix.lower() in active_rules().yaml_text_suffixes
-    )
+    if not isinstance(relative_path, str):
+        return False
+    yaml_suffixes = active_rules().yaml_text_suffixes
+    if not yaml_suffixes:
+        return False
+    return _component_suffix(_fast_basename_from_raw(relative_path)).lower() in yaml_suffixes
 
 
 def classify_scan_mode(relative_path: str) -> ScanMode:
     if not isinstance(relative_path, str) or not relative_path:
         raise SecurityError("scan mode path is missing")
-    if is_yaml_content_path(relative_path):
-        raise SecurityError(YAML_CONTENT_REFUSED)
-    if any(character in relative_path for character in ("\x00", "\r", "\n", "\ufeff")):
+    rules = active_rules()
+    if rules.yaml_text_suffixes:
+        name = _fast_basename_from_raw(relative_path)
+        if _component_suffix(name).lower() in rules.yaml_text_suffixes:
+            raise SecurityError(YAML_CONTENT_REFUSED)
+    if (
+        "\x00" in relative_path
+        or "\r" in relative_path
+        or "\n" in relative_path
+        or "\ufeff" in relative_path
+    ):
         raise SecurityError("scan mode path contains an unsupported character")
-    path = PurePosixPath(relative_path)
-    if path.is_absolute() or ".." in path.parts or path.as_posix() != relative_path:
-        raise SecurityError("scan mode path is not a canonical relative path")
+    if (
+        relative_path.startswith("/")
+        or "//" in relative_path
+        or relative_path.endswith("/")
+        or relative_path in {".", ".."}
+        or relative_path.startswith(("./", "../"))
+        or relative_path.endswith(("/.", "/.."))
+        or "/./" in relative_path
+        or "/../" in relative_path
+    ):
+        path = PurePosixPath(relative_path)
+        if path.is_absolute() or ".." in path.parts or path.as_posix() != relative_path:
+            raise SecurityError("scan mode path is not a canonical relative path")
     if not is_relevant_text_path(relative_path):
         raise SecurityError("scan mode path is not an approved text path")
     return ScanMode.PLAIN_TEXT
 
 
 def _is_explicit_bounded_diff_text_path(relative_path: str) -> bool:
-    path = PurePosixPath(relative_path)
     rules = active_rules()
+    name = _fast_basename_from_raw(relative_path)
     return (
-        path.name == rules.attributes_file_name
-        or path.suffix.lower() in rules.bounded_diff_text_suffixes
+        name == rules.attributes_file_name
+        or _component_suffix(name).lower() in rules.bounded_diff_text_suffixes
     )
 
 
@@ -1531,10 +1819,35 @@ def _sanitize_diff_payload(
 
 
 def _validate_diff_control_line(line: str) -> None:
-    counts: Counter[str] = Counter()
-    sanitized = _redact_credentials(line, counts)
-    if sanitized != line or any(counts.values()):
+    rules = active_rules()
+    if _contains_complete_private_key_block(line, rules):
+        raise SecurityError("PEM credential boundary cannot be proven")
+    fast = _fast_rules(rules)
+    lowered = (
+        line.lower()
+        if (
+            (fast.auth_ascii_guard is not None or fast.bearer_ascii_guard is not None)
+            and line.isascii()
+        )
+        else None
+    )
+    if fast.auth_ascii_guard is None or lowered is None or fast.auth_ascii_guard in lowered:
+        for match in rules.auth_header_re.finditer(line):
+            if not _is_redacted_value(match.group("value"), rules):
+                raise SecurityError("unified diff control line contains credential material")
+    if (
+        fast.bearer_ascii_guard is None or lowered is None or fast.bearer_ascii_guard in lowered
+    ) and rules.bearer_re.search(line):
         raise SecurityError("unified diff control line contains credential material")
+    for _category, pattern, _marker, guards in fast.pattern_entries:
+        if guards is not None:
+            for literal in guards:
+                if literal in line:
+                    break
+            else:
+                continue
+        if pattern.search(line):
+            raise SecurityError("unified diff control line contains credential material")
 
 
 def _process_unified_diff(
@@ -1878,15 +2191,19 @@ def sanitize_text(
     text = _normalize_leading_bom(text)
     if "\x00" in text:
         raise SecurityError("NUL byte in text")
+    rules = active_rules()
     counts: Counter[str] = Counter()
-    redacted = _redact_credentials(text, counts)
-    redacted = _redact_absolute_paths(
+    redacted = _redact_credentials(text, counts, rules)
+    after_paths = _redact_absolute_paths(
         redacted,
         counts,
         repository_root=repository_root,
         explicit_paths=explicit_paths,
+        rules=rules,
     )
-    _assert_no_residual_credentials(redacted)
+    if after_paths != redacted:
+        _assert_no_residual_credentials(after_paths, rules)
+        redacted = after_paths
     return SanitizedText(
         redacted, dict(sorted((key, value) for key, value in counts.items() if value))
     )
@@ -1995,21 +2312,40 @@ def sanitize_json_value(
 
 
 def is_sensitive_repository_path(relative_path: str) -> bool:
-    path = PurePosixPath(relative_path)
-    if path.is_absolute() or ".." in path.parts:
+    if not relative_path:
+        return False
+    if relative_path.startswith("/"):
         return True
-    return any(_is_sensitive_path_component(part) for part in path.parts)
+    rules = active_rules()
+    exact = rules.sensitive_exact_file_names
+    prefixes = rules.sensitive_file_prefixes
+    suffixes = rules.sensitive_file_suffixes
+    yaml_re = rules.sensitive_yaml_name_re
+    for part in relative_path.split("/"):
+        if not part or part == ".":
+            continue
+        if part == "..":
+            return True
+        lowered = part.lower()
+        if (
+            lowered in exact
+            or lowered.startswith(prefixes)
+            or _component_suffix(lowered) in suffixes
+            or yaml_re.fullmatch(lowered) is not None
+        ):
+            return True
+    return False
 
 
 def is_relevant_text_path(relative_path: str) -> bool:
     if is_sensitive_repository_path(relative_path):
         return False
     rules = active_rules()
-    path = PurePosixPath(relative_path)
+    name = _fast_basename_from_raw(relative_path)
     return (
-        path.suffix.lower() in rules.allowed_text_suffixes
-        or path.name.lower() in rules.allowed_extensionless_names
-        or path.name == rules.attributes_file_name
+        _component_suffix(name).lower() in rules.allowed_text_suffixes
+        or name.lower() in rules.allowed_extensionless_names
+        or name == rules.attributes_file_name
     )
 
 

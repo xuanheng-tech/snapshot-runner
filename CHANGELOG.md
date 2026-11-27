@@ -5,6 +5,17 @@ public source baseline; it was not tagged or published to PyPI.
 
 ## Unreleased
 
+## 2.7.2 - 2026-11-27
+
+- Performance: optimize `snapshot_runner/security.py` with stdlib-only weakref-cached
+  per-era rule metadata, exact ASCII/literal pre-checks for known patterns (falling back
+  safely for custom patterns and non-ASCII Unicode case folding), zero-change skip of
+  redundant residual scans, and fast POSIX path basename/suffix parsing while preserving
+  all five verification passes and byte-for-byte Era 4-7 snapshot identity.
+- Fixed: preserve exact `PurePosixPath` parity for trailing `/.` segments across
+  `_fast_basename_from_raw`, `_safe_basename`, `is_yaml_content_path`,
+  `classify_scan_mode`, and `is_relevant_text_path`.
+
 ## 2.7.1 - 2026-11-25
 
 - Collect the complete sealed target Markdown blob up to 512 KiB in single-file branch reviews. Oversized blobs retain the ordinary bounded preview and evidence gap.
