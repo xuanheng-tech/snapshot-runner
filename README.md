@@ -12,7 +12,7 @@ existing test log into content-addressed, sanitized local artifacts (`snapshot.j
 It does not modify the inspected repository, automatically fix code, run tests, call a
 model, commit, or push. No model API is required. No API key is required.
 
-Current stable release: **2.7.2**.
+Current stable release: **2.7.3**.
 
 - **Strictly read-only Git execution**: disables external diff, text conversion, filters,
   hooks, paging, and terminal prompts; never fetches from remotes or mutates the target
@@ -46,7 +46,7 @@ snapshot-runner diff-audit --repo /absolute/path/to/example-repo --summary
 ```json
 {
   "summary_schema_version": 2,
-  "runner_version": "2.7.2",
+  "runner_version": "2.7.3",
   "command": "diff-audit",
   "snapshot_id": "a11e4858bb9710d98840265a89d01ce9e74fd827d02c68a74870b5cc5814bcd6",
   "artifact": "/absolute/path/to/runner-state/snapshot-runner/snapshots/a11e4858bb9710d98840265a89d01ce9e74fd827d02c68a74870b5cc5814bcd6/snapshot.json",
@@ -75,7 +75,7 @@ snapshot-runner read a11e4858bb9710d98840265a89d01ce9e74fd827d02c68a74870b5cc581
 ```json
 {
   "evidence_schema_version": 1,
-  "runner_version": "2.7.2",
+  "runner_version": "2.7.3",
   "command": "diff-audit",
   "snapshot_id": "a11e4858bb9710d98840265a89d01ce9e74fd827d02c68a74870b5cc5814bcd6",
   "repository": "example-repo",
@@ -143,7 +143,7 @@ Install the published package from PyPI into a separate virtual environment:
 # Example using Python 3.12.13 or later in the supported 3.12 series.
 python3.12 --version
 python3.12 -m venv /absolute/path/to/runner-venv
-/absolute/path/to/runner-venv/bin/python -m pip install 'snapshot-runner==2.7.2'
+/absolute/path/to/runner-venv/bin/python -m pip install 'snapshot-runner==2.7.3'
 export PATH="/absolute/path/to/runner-venv/bin:$PATH"
 ```
 
