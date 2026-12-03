@@ -201,7 +201,7 @@ def _ensure_private_state_directory(
 
 
 def _fsync_directory(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(descriptor)
     finally:
@@ -1088,7 +1088,7 @@ def _read_private_regular(path: Path, maximum: int, description: str) -> bytes:
         raise RunnerError(ARTIFACT_PUBLISH_FAILED, f"{description} must have mode 0600")
     if before.st_size <= 0 or before.st_size > maximum:
         raise RunnerError(ARTIFACT_PUBLISH_FAILED, f"{description} violates its size bound")
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
     try:
         descriptor = os.open(path, flags)
     except OSError as exc:
@@ -1273,7 +1273,7 @@ def _atomic_write(path: Path, content: bytes, maximum: int) -> None:
             os.fsync(output.fileno())
         os.replace(temporary, path)
         path.chmod(0o600)
-        directory_descriptor = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        directory_descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(directory_descriptor)
         finally:
@@ -1301,16 +1301,22 @@ def _inspect_prune_snapshot_entry(entry: Path, uid: int) -> _PruneCandidate | No
         entry_stat = entry.lstat()
     except FileNotFoundError:
         return None
-    except OSError:
-        return None
+    except OSError as exc:
+        raise RunnerError(
+            ARTIFACT_PUBLISH_FAILED, "unable to inspect snapshot during prune"
+        ) from exc
     if stat.S_ISLNK(entry_stat.st_mode) or not stat.S_ISDIR(entry_stat.st_mode):
         return None
     if entry_stat.st_uid != uid:
         return None
     try:
         children = list(entry.iterdir())
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise RunnerError(
+            ARTIFACT_PUBLISH_FAILED, "unable to inspect snapshot during prune"
+        ) from exc
     if not children:
         return None
     file_names: list[str] = []
@@ -1321,8 +1327,10 @@ def _inspect_prune_snapshot_entry(entry: Path, uid: int) -> _PruneCandidate | No
             return None
         try:
             child_stat = child.lstat()
-        except OSError:
+        except FileNotFoundError:
             return None
+        except OSError as exc:
+            raise RunnerError(ARTIFACT_PUBLISH_FAILED, "unable to inspect snapshot file") from exc
         if (
             stat.S_ISLNK(child_stat.st_mode)
             or not stat.S_ISREG(child_stat.st_mode)

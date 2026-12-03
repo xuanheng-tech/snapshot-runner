@@ -119,12 +119,7 @@ def remove_owned_temp_directory(root: Path, target: Path) -> None:
         raise _fail("temporary cleanup target is outside the owned root")
     if not shutil.rmtree.avoids_symlink_attacks:
         raise _fail("platform does not provide symlink-safe recursive cleanup")
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_CLOEXEC", 0)
-        | getattr(os, "O_DIRECTORY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-    )
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         root_descriptor = os.open(root, flags)
     except OSError as exc:
@@ -152,12 +147,7 @@ def remove_owned_temp_directory(root: Path, target: Path) -> None:
 
 
 def _open_directory(path: Path) -> int:
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_CLOEXEC", 0)
-        | getattr(os, "O_DIRECTORY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-    )
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW
     return os.open(path, flags)
 
 
@@ -185,10 +175,7 @@ def _read_source_file(
             try:
                 next_descriptor = os.open(
                     component,
-                    os.O_RDONLY
-                    | getattr(os, "O_CLOEXEC", 0)
-                    | getattr(os, "O_DIRECTORY", 0)
-                    | getattr(os, "O_NOFOLLOW", 0),
+                    os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW,
                     dir_fd=directory_descriptor,
                 )
             except OSError as exc:
@@ -208,7 +195,7 @@ def _read_source_file(
         if before.st_size > budget:
             raise _fail("source scope exceeds its total copy limit")
         maximum = min(MAX_SCOPE_FILE_BYTES, budget)
-        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
         try:
             descriptor = os.open(parts[-1], flags, dir_fd=directory_descriptor)
             opened = os.fstat(descriptor)
@@ -290,10 +277,7 @@ def _destination_parent_descriptor(
             try:
                 next_descriptor = os.open(
                     component,
-                    os.O_RDONLY
-                    | getattr(os, "O_CLOEXEC", 0)
-                    | getattr(os, "O_DIRECTORY", 0)
-                    | getattr(os, "O_NOFOLLOW", 0),
+                    os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW,
                     dir_fd=directory_descriptor,
                 )
             except OSError as exc:
@@ -331,8 +315,8 @@ def _materialize_destination_file(
             raise _fail("temporary clone scope path is not a regular non-symlink file")
         flags = (
             os.O_WRONLY
-            | getattr(os, "O_CLOEXEC", 0)
-            | getattr(os, "O_NOFOLLOW", 0)
+            | os.O_CLOEXEC
+            | os.O_NOFOLLOW
             | (os.O_TRUNC if before is not None else os.O_CREAT | os.O_EXCL)
         )
         mode = 0o755 if executable else 0o644

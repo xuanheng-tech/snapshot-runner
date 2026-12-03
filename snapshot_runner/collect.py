@@ -657,12 +657,7 @@ def _open_repo_regular(
     parts = PurePosixPath(relative).parts
     if not parts:
         return None, None, "unsafe repository path"
-    directory_flags = (
-        os.O_RDONLY
-        | getattr(os, "O_CLOEXEC", 0)
-        | getattr(os, "O_DIRECTORY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-    )
+    directory_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         directory_descriptor = os.open(repo_root, directory_flags)
     except OSError:
@@ -690,7 +685,7 @@ def _open_repo_regular(
                 return None, final_stat, "symlink refused"
             if not stat.S_ISREG(final_stat.st_mode):
                 return None, final_stat, "non-regular file refused"
-            file_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+            file_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
             descriptor = os.open(parts[-1], file_flags, dir_fd=directory_descriptor)
             opened = os.fstat(descriptor)
         except FileNotFoundError:
@@ -1267,16 +1262,17 @@ def _read_extensionless_blob(
     size = size_hint
     if size is None:
         size_result = git.run(("cat-file", "-s", object_id), maximum=4096)
+        if size_result.returncode != 0 or size_result.truncated or size_result.stderr:
+            evidence = _text_refusal("Git blob size unavailable")
+            cache[key] = evidence
+            return evidence
         try:
             size_text = size_result.stdout.decode("ascii", errors="strict").strip()
         except UnicodeDecodeError:
-            size_text = ""
-        if (
-            size_result.returncode != 0
-            or size_result.truncated
-            or size_result.stderr
-            or not size_text.isdigit()
-        ):
+            evidence = _text_refusal("Git blob size unavailable")
+            cache[key] = evidence
+            return evidence
+        if not size_text.isdigit():
             evidence = _text_refusal("Git blob size unavailable")
             cache[key] = evidence
             return evidence

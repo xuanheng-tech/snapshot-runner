@@ -252,7 +252,7 @@ class ValidatedTargetRepository:
 
 def _terminate_process_group(process: subprocess.Popen[bytes]) -> None:
     if process.pid > 0:
-        with contextlib.suppress(OSError, AttributeError):
+        with contextlib.suppress(OSError):
             if os.getpgid(process.pid) == process.pid:
                 os.killpg(process.pid, signal.SIGKILL)
                 return

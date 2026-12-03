@@ -711,7 +711,7 @@ def _run_prepare(arguments: argparse.Namespace) -> int:
         ) from exc
     except Exception as exc:
         raise _unexpected_error(exc, "snapshot preparation") from None
-    if getattr(arguments, "summary", False):
+    if arguments.summary:
         sys.stdout.buffer.write(artifact_module._build_summary_output(artifact, __version__))
     else:
         print(f"snapshot_id: {artifact.snapshot_id}")
@@ -836,7 +836,7 @@ def _read_keep_ids_file(raw_path: str) -> set[str]:
         raise RunnerError(
             ARGUMENT_ERROR, f"{CLI_ARGUMENT_ERROR}; --keep-file exceeds the size limit"
         )
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
     try:
         descriptor = os.open(candidate, flags)
     except OSError as exc:
@@ -894,7 +894,7 @@ def _run_prune(arguments: argparse.Namespace) -> int:
         )
     keep_ids: set[str] = set()
     for raw_id in arguments.keep:
-        if not isinstance(raw_id, str) or artifact_module.SNAPSHOT_ID_RE.fullmatch(raw_id) is None:
+        if artifact_module.SNAPSHOT_ID_RE.fullmatch(raw_id) is None:
             raise RunnerError(
                 ARGUMENT_ERROR,
                 f"{CLI_ARGUMENT_ERROR}; --keep requires a 64-character lowercase hex snapshot id",
@@ -941,9 +941,6 @@ def main(argv: list[str] | None = None, *, neutral: bool = False) -> int:
         return 128 + signal.SIGINT
     except RunnerError as exc:
         _emit_workflow_error(exc)
-        return 2
-    except SecurityError as exc:
-        _emit_workflow_error(_unexpected_error(exc, "prepare workflow"))
         return 2
     except Exception as exc:
         _emit_workflow_error(_unexpected_error(exc, "prepare workflow"))

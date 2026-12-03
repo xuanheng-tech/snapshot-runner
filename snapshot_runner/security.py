@@ -1372,12 +1372,7 @@ def _validate_bounded_diff_text(
         raise SecurityError("scan mode path is not an approved text path")
     if repository_root is None:
         raise SecurityError("scan mode path is not an approved text path")
-    directory_flags = (
-        os.O_RDONLY
-        | getattr(os, "O_CLOEXEC", 0)
-        | getattr(os, "O_DIRECTORY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-    )
+    directory_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         directory_descriptor = os.open(repository_root, directory_flags)
     except OSError as exc:
@@ -1412,7 +1407,7 @@ def _validate_bounded_diff_text(
                 raise SecurityError("extensionless text non-regular file refused")
             if candidate.st_size > active_rules().max_extensionless_text_bytes:
                 raise SecurityError("extensionless text exceeds the file size limit")
-            file_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+            file_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
             descriptor = os.open(path.parts[-1], file_flags, dir_fd=directory_descriptor)
             opened = os.fstat(descriptor)
         except OSError as exc:

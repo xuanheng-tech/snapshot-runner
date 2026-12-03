@@ -464,3 +464,25 @@ def test_prune_rejects_invalid_keep_file_without_deleting_anything(
     out = json.loads(capsys.readouterr().out)
     assert out["would_prune"] == 1
     assert out["prune_schema_version"] == artifact_module.PRUNE_SCHEMA_VERSION
+
+
+def test_prune_fails_closed_on_inspect_oserror(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    monkeypatch.setenv("XDG_STATE_HOME", os.fspath(state))
+    store = state / "snapshot-runner" / "snapshots"
+    store.parent.mkdir(mode=0o700)
+    store.mkdir(mode=0o700)
+    snap_dir = _make_fake_snapshot(store, "a" * 64, age_days=60.0)
+    snap_dir.chmod(0o000)
+    try:
+        assert cli.main(["prune", "--older-than-days", "14", "--dry-run"], neutral=True) == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert artifact_module.ARTIFACT_PUBLISH_FAILED in captured.err
+    finally:
+        snap_dir.chmod(0o700)
