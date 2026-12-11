@@ -5,6 +5,11 @@ public source baseline; it was not tagged or published to PyPI.
 
 ## Unreleased
 
+## 2.7.4 - 2026-12-11
+
+- Branch reviews now retain metadata for up to 512 deleted files within the snapshot byte budget.
+  Deletions above that count produce an evidence gap with the number omitted.
+
 ## 2.7.3 - 2026-12-03
 
 - Fixed: fail closed with `ARTIFACT_PUBLISH_FAILED` when `snapshot-runner prune` encounters non-`FileNotFoundError` `OSError` while inspecting an owned 64-hex snapshot directory instead of silently skipping it as an unexpected entry.

@@ -66,6 +66,8 @@ MAX_TEST_LOG_SCAN_BYTES = 16 * 1024 * 1024
 IMAGE_EVIDENCE_MAX_BYTES = MAX_GIT_OUTPUT_BYTES
 SNAPSHOT_CONTENT_BUDGET = MAX_SNAPSHOT_BYTES - 256 * 1024
 MAX_CONTEXT_FILES = 64
+# sanitize_json_value caps recursion at 10,000 elements (~11 per deletion), independently of bytes.
+MAX_DELETED_FILE_METADATA = 512
 MAX_INITIAL_CONTEXT_FILES = 128
 MAX_GENERATED_TREE_FILES = 512
 MAX_GENERATED_TREE_BYTES = MAX_SNAPSHOT_BYTES
@@ -1814,15 +1816,15 @@ def _deleted_file_metadata(
     changes: list[_BranchPathChange],
 ) -> None:
     deleted_paths = list(dict.fromkeys(change.path for change in changes if change.status == "D"))
-    if len(deleted_paths) > MAX_CONTEXT_FILES:
+    if len(deleted_paths) > MAX_DELETED_FILE_METADATA:
         builder.gap(
             "file_count_limit",
             "deleted-file-metadata",
-            f"deletion metadata limited to {MAX_CONTEXT_FILES} files",
-            len(deleted_paths) - MAX_CONTEXT_FILES,
+            f"deletion metadata limited to {MAX_DELETED_FILE_METADATA} files",
+            len(deleted_paths) - MAX_DELETED_FILE_METADATA,
         )
     deleted_files: list[dict[str, object]] = []
-    for relative in deleted_paths[:MAX_CONTEXT_FILES]:
+    for relative in deleted_paths[:MAX_DELETED_FILE_METADATA]:
         if is_yaml_content_path(relative):
             raise RunnerError(SNAPSHOT_COLLECTION_FAILED, YAML_CONTENT_REFUSED)
         entry = _tree_entry(git, merge_base_commit, relative)

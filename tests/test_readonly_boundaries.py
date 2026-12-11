@@ -2900,6 +2900,46 @@ def test_branch_review_uses_merge_base_when_base_and_target_diverge(tmp_path: Pa
     assert snapshot.data["file_context"] == [{"path": "safe.py", "content": "value = 'target'\n"}]
 
 
+@pytest.mark.parametrize(("deleted", "omitted"), [(200, 0), (512, 0), (600, 88)])
+def test_branch_review_bulk_deletion_metadata_limit(
+    private_state: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    deleted: int,
+    omitted: int,
+) -> None:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    repo = private_state.parent / "repo"
+    repo.mkdir()
+    _run_test_git(repo, "init", "--quiet", "--initial-branch=main")
+    paths = [f"removed_{index:03}.py" for index in range(deleted)]
+    for path in paths:
+        (repo / path).write_text("value = 1\n", encoding="utf-8")
+    _commit_test_changes(repo, "baseline files")
+    _run_test_git(repo, "switch", "-c", "bulk-deletion")
+    _run_test_git(repo, "rm", "--quiet", "--", *paths)
+    _commit_test_changes(repo, "delete files")
+
+    argv = ["prepare", "branch-review", "--repo", os.fspath(repo), "--summary", "main"]
+    assert runner.main(argv) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["result"]["deleted_files"] == deleted - omitted
+    assert summary["status"] == ("partial" if omitted else "complete")
+    assert summary["evidence_gap"] is bool(omitted)
+    if omitted:
+        assert summary["warnings"] == [
+            {
+                "kind": "file_count_limit",
+                "subject": "deleted-file-metadata",
+                "reason": "deletion metadata limited to 512 files",
+                "omitted_bytes": omitted,
+            }
+        ]
+    else:
+        assert summary["warnings"] == []
+
+
 def test_branch_review_deletion_rename_and_binary_use_sealed_metadata(
     tmp_path: Path,
 ) -> None:
